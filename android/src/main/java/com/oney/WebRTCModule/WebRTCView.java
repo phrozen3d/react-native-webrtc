@@ -24,6 +24,7 @@ import org.webrtc.RendererCommon;
 import org.webrtc.RendererCommon.RendererEvents;
 import org.webrtc.RendererCommon.ScalingType;
 import org.webrtc.SurfaceViewRenderer;
+import com.oney.WebRTCModule.TextureViewRenderer;
 import org.webrtc.VideoTrack;
 
 import java.lang.reflect.InvocationTargetException;
@@ -143,6 +144,7 @@ public class WebRTCView extends ViewGroup {
      * actually renders {@link #videoTrack} on behalf of this instance.
      */
     private final SurfaceViewRenderer surfaceViewRenderer;
+    private final TextureViewRenderer textureViewRenderer;
 
     /**
      * The {@code VideoTrack}, if any, rendered by this {@code WebRTCView}.
@@ -157,20 +159,27 @@ public class WebRTCView extends ViewGroup {
     public WebRTCView(Context context) {
         super(context);
 
-        surfaceViewRenderer = new SurfaceViewRenderer(context);
-        addView(surfaceViewRenderer);
+        // Use TextureView for proper rotation support
+        textureViewRenderer = new TextureViewRenderer(context);
+        surfaceViewRenderer = null;
+
+        // Add with layout params to ensure the view has proper dimensions
+        LayoutParams params = new LayoutParams(
+                LayoutParams.MATCH_PARENT,
+                LayoutParams.MATCH_PARENT
+        );
+        addView(textureViewRenderer, params);
 
         setMirror(false);
         setScalingType(DEFAULT_SCALING_TYPE);
     }
 
     /**
-     * "Cleans" the {@code SurfaceViewRenderer} by setting the view part to
-     * opaque black and the surface part to transparent.
+     * "Cleans" the {@code TextureViewRenderer} by clearing the image.
+     * Note: TextureView doesn't support setBackgroundColor, so we only clear the image.
      */
     private void cleanSurfaceViewRenderer() {
-        surfaceViewRenderer.setBackgroundColor(Color.BLACK);
-        surfaceViewRenderer.clearImage();
+        textureViewRenderer.clearImage();
     }
 
     /**
@@ -259,7 +268,7 @@ public class WebRTCView extends ViewGroup {
     private void onFirstFrameRendered() {
         post(() -> {
             Log.d(TAG, "First frame rendered.");
-            surfaceViewRenderer.setBackgroundColor(Color.TRANSPARENT);
+            textureViewRenderer.setBackgroundColor(Color.TRANSPARENT);
         });
     }
 
@@ -318,6 +327,8 @@ public class WebRTCView extends ViewGroup {
         int height = b - t;
         int width = r - l;
 
+        Log.d(TAG, "onLayout: changed=" + changed + " width=" + width + " height=" + height);
+
         if (height == 0 || width == 0) {
             l = t = r = b = 0;
         } else {
@@ -351,8 +362,15 @@ public class WebRTCView extends ViewGroup {
                     // to the cover or contain value of the CSS property object-fit
                     // (which will not matter, eventually).
                     if (frameHeight == 0 || frameWidth == 0) {
-                        l = t = r = b = 0;
+                        // Before we have frame dimensions, fill the entire view
+                        // so TextureView can create its surface
+                        Log.d(TAG, "No frame dimensions yet, filling parent: " + width + "x" + height);
+                        r = width;
+                        l = 0;
+                        b = height;
+                        t = 0;
                     } else {
+                        Log.d(TAG, "Have frame dimensions: " + frameWidth + "x" + frameHeight + " rotation=" + frameRotation);
                         float frameAspectRatio = (frameRotation % 180 == 0) ? frameWidth / (float) frameHeight
                                                                             : frameHeight / (float) frameWidth;
                         Point frameDisplaySize =
@@ -366,7 +384,8 @@ public class WebRTCView extends ViewGroup {
                     break;
             }
         }
-        surfaceViewRenderer.layout(l, t, r, b);
+        Log.d(TAG, "Laying out TextureView: l=" + l + " t=" + t + " r=" + r + " b=" + b);
+        textureViewRenderer.layout(l, t, r, b);
     }
 
     /**
@@ -378,7 +397,7 @@ public class WebRTCView extends ViewGroup {
             if (videoTrack != null) {
                 ThreadUtils.runOnExecutor(() -> {
                     try {
-                        videoTrack.removeSink(surfaceViewRenderer);
+                        videoTrack.removeSink(textureViewRenderer);
                     } catch (Throwable tr) {
                         // XXX If WebRTCModule#mediaStreamTrackRelease has already been
                         // invoked on videoTrack, then it is no longer safe to call removeSink
@@ -387,7 +406,7 @@ public class WebRTCView extends ViewGroup {
                 });
             }
 
-            surfaceViewRenderer.release();
+            textureViewRenderer.release();
             surfaceViewRendererInstances--;
             rendererAttached = false;
 
@@ -411,7 +430,7 @@ public class WebRTCView extends ViewGroup {
     private void requestSurfaceViewRendererLayout() {
         // Google/WebRTC just call requestLayout() on surfaceViewRenderer when
         // they change the value of its mirror or surfaceType property.
-        surfaceViewRenderer.requestLayout();
+        textureViewRenderer.requestLayout();
         // The above is not enough though when the video frame's dimensions or
         // rotation change. The following will suffice.
         if (!ViewCompat.isInLayout(this)) {
@@ -431,7 +450,7 @@ public class WebRTCView extends ViewGroup {
     public void setMirror(boolean mirror) {
         if (this.mirror != mirror) {
             this.mirror = mirror;
-            surfaceViewRenderer.setMirror(mirror);
+            textureViewRenderer.setMirror(mirror);
             // SurfaceViewRenderer takes the value of its mirror property into
             // account upon its layout.
             requestSurfaceViewRendererLayout();
@@ -461,7 +480,7 @@ public class WebRTCView extends ViewGroup {
                 return;
             }
             this.scalingType = scalingType;
-            surfaceViewRenderer.setScalingType(scalingType);
+            textureViewRenderer.setScalingType(scalingType);
         }
         // Both this instance ant its SurfaceViewRenderer take the value of
         // their scalingType properties into account upon their layouts.
@@ -549,13 +568,13 @@ public class WebRTCView extends ViewGroup {
     public void setZOrder(int zOrder) {
         switch (zOrder) {
             case 0:
-                surfaceViewRenderer.setZOrderMediaOverlay(false);
+                textureViewRenderer.setZOrderMediaOverlay(false);
                 break;
             case 1:
-                surfaceViewRenderer.setZOrderMediaOverlay(true);
+                textureViewRenderer.setZOrderMediaOverlay(true);
                 break;
             case 2:
-                surfaceViewRenderer.setZOrderOnTop(true);
+                textureViewRenderer.setZOrderOnTop(true);
                 break;
         }
     }
@@ -576,8 +595,10 @@ public class WebRTCView extends ViewGroup {
             }
 
             try {
-                surfaceViewRenderer.init(sharedContext, rendererEvents);
+                Log.d(TAG, "Initializing TextureViewRenderer, isAvailable=" + textureViewRenderer.isAvailable());
+                textureViewRenderer.init(sharedContext, rendererEvents);
                 surfaceViewRendererInstances++;
+                Log.d(TAG, "TextureViewRenderer initialized successfully");
             } catch (Exception e) {
                 Logging.e(
                         TAG, "Failed to initialize surfaceViewRenderer on instance " + surfaceViewRendererInstances, e);
@@ -586,7 +607,7 @@ public class WebRTCView extends ViewGroup {
 
             ThreadUtils.runOnExecutor(() -> {
                 try {
-                    videoTrack.addSink(surfaceViewRenderer);
+                    videoTrack.addSink(textureViewRenderer);
                 } catch (Throwable tr) {
                     // XXX If WebRTCModule#mediaStreamTrackRelease has already been
                     // invoked on videoTrack, then it is no longer safe to call addSink

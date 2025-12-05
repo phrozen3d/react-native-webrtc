@@ -81,6 +81,17 @@ export interface RTCVideoViewProps extends ViewProps {
    * @param {number} event.nativeEvent.height - The height of the video.
    */
   onDimensionsChange?: (event: { nativeEvent: { width: number; height: number } }) => void;
+
+  /**
+   * Rotation angle in degrees to apply to the video view.
+   * Supported values: 0, 90, 180, 270
+   *
+   * Note: On Android, this should be applied to a parent View wrapper
+   * rather than directly to RTCView for proper rendering.
+   *
+   * rotation?: number
+   */
+  rotation?: number;
 }
 
 export interface RTCIOSPIPOptions {
